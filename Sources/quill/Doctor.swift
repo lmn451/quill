@@ -77,13 +77,27 @@ enum DoctorReport {
     }
 
     /// Never discover a missing model after an important meeting: report
-    /// whether the parakeet models are already in FluidAudio's cache.
+    /// whether the selected transcription runtime is available.
     static func checkTranscription() -> Check {
         guard Config.transcriptionEnabled() else {
             return Check(
                 name: "transcription",
                 status: .warn("disabled in config"),
                 remediation: nil
+            )
+        }
+        if Config.transcriptionEngine() == "handy" {
+            guard HandyEngine.findExecutable() != nil else {
+                return Check(
+                    name: "transcription",
+                    status: .warn("Handy executable not found"),
+                    remediation: "install Handy.app or set engine to parakeet"
+                )
+            }
+            return Check(
+                name: "transcription",
+                status: .ok,
+                remediation: "Handy model is validated on first transcription"
             )
         }
         let cache = AsrModels.defaultCacheDirectory(for: .v2)

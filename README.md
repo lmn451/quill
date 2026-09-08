@@ -58,6 +58,13 @@ Core ML port — roughly 20 seconds per hour of audio on Apple Silicon. Models
 whether they're already cached so you're never downloading after an important
 meeting.
 
+Quill can also reuse models already installed by **Handy.app**. Set the
+transcription engine to `handy`; Quill converts each CAF track to a temporary
+16 kHz mono WAV and invokes Handy's headless `--transcribe-file` path. The
+audio stays local, and Handy's existing Hugging Face model cache is reused.
+Handy must be installed at `/Applications/Handy.app` (or in `/usr/local/bin`
+or `/opt/homebrew/bin`), and its selected model must already be downloaded.
+
 Each track is transcribed separately, shifted by its start offset so both
 share one clock, and merged by timestamp. Jobs run in a serial queue — you can
 start a new recording while the last one transcribes. Unfinished jobs resume
@@ -65,8 +72,9 @@ on next launch (the filesystem is the queue: a session with `meta.json` but no
 `transcript.json` is pending). Failures append to the session's
 `transcribe.log` and never block later jobs.
 
-The engine sits behind a small protocol; a Whisper engine (WhisperKit
-large-v3-turbo) is planned as the fallback / re-transcription option.
+The engine sits behind a small protocol; Handy's file mode does not expose word
+timestamps, so Handy transcripts are currently written as one timed segment per
+track.
 
 ## Config
 
@@ -75,7 +83,11 @@ Optional, at `~/.config/quill/config.json`:
 ```json
 {
   "recordings_dir": "~/Recordings",
-  "transcription": { "enabled": true, "engine": "parakeet" },
+  "transcription": {
+    "enabled": true,
+    "engine": "handy",
+    "handy_model": "handy-computer/parakeet-unified-en-0.6b-gguf/parakeet-unified-en-0.6b-Q8_0.gguf"
+  },
   "on_stop": "my-hook"
 }
 ```
@@ -93,6 +105,8 @@ Optional, at `~/.config/quill/config.json`:
   argument, **after the transcript is written** (or right after recording if
   transcription is disabled). Wire it to whatever comes next: summarization,
   filing, indexing.
+- `transcription.engine` — `parakeet` uses FluidAudio; `handy` reuses Handy.app's local model/runtime.
+- `transcription.handy_model` — optional Handy model id from `handy --list-models`.
 
 ## CLI
 
