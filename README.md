@@ -74,7 +74,7 @@ on next launch (the filesystem is the queue: a session with `meta.json` but no
 
 The engine sits behind a small protocol; Handy's file mode does not expose word
 timestamps, so Handy transcripts are currently written as one timed segment per
-track.
+five-minute chunk.
 
 ## Config
 

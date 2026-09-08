@@ -34,6 +34,9 @@ actor HandyEngine: TranscriptionEngine {
 
     private let executable: URL?
 
+    /// Handy's batch path crashes on very long files, so keep each request bounded.
+    private static let maxChunkDuration: TimeInterval = 300
+
     init(model: String = Config.handyModel()) {
         self.model = model
         executable = Self.findExecutable()
@@ -47,11 +50,22 @@ actor HandyEngine: TranscriptionEngine {
         guard let executable else { throw EngineError.executableNotFound }
         let wav = try Self.makeWAV(from: audio)
         defer { try? FileManager.default.removeItem(at: wav) }
+        let chunks = try Self.splitWAV(wav, maxDuration: Self.maxChunkDuration)
+        defer { chunks.forEach { try? FileManager.default.removeItem(at: $0) } }
 
-        let output = try run(executable: executable, wav: wav)
-        let text = output.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return [] }
-        return [TranscriptSegment(start: 0, end: output.duration, text: text)]
+        var segments: [TranscriptSegment] = []
+        for (index, chunk) in chunks.enumerated() {
+            let output = try run(executable: executable, wav: chunk)
+            let text = output.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else { continue }
+            let start = TimeInterval(index) * Self.maxChunkDuration
+            segments.append(TranscriptSegment(
+                start: start,
+                end: start + output.duration,
+                text: text
+            ))
+        }
+        return segments
     }
 
     func release() async {}
@@ -103,6 +117,95 @@ actor HandyEngine: TranscriptionEngine {
         }
         let duration = json["audio_secs"] as? Double ?? 0
         return Result(text: text, duration: duration)
+    }
+
+    private static func splitWAV(
+        _ wav: URL,
+        maxDuration: TimeInterval
+    ) throws -> [URL] {
+        var chunks: [URL] = []
+        do {
+            let input = try AVAudioFile(forReading: wav)
+            let format = input.processingFormat
+            let chunkFrames = AVAudioFramePosition(
+                max(1, Int(maxDuration * format.sampleRate))
+            )
+            var remaining = input.length
+            while remaining > 0 {
+                let frameCount = min(remaining, chunkFrames)
+                let chunk = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("quill-handy-chunk-\(UUID().uuidString).wav")
+                chunks.append(chunk)
+                try writeChunk(from: input, format: format, frameCount: frameCount, to: chunk)
+                remaining -= frameCount
+            }
+            return chunks
+        } catch let error as EngineError {
+            chunks.forEach { try? FileManager.default.removeItem(at: $0) }
+            throw error
+        } catch {
+            chunks.forEach { try? FileManager.default.removeItem(at: $0) }
+            throw EngineError.conversionFailed("can't split temporary WAV: \(error)")
+        }
+    }
+
+    private static func writeChunk(
+        from input: AVAudioFile,
+        format: AVAudioFormat,
+        frameCount: AVAudioFramePosition,
+        to url: URL
+    ) throws {
+        guard let target = AVAudioFormat(
+            commonFormat: .pcmFormatInt16,
+            sampleRate: format.sampleRate,
+            channels: format.channelCount,
+            interleaved: true
+        ) else {
+            throw EngineError.conversionFailed("can't create chunk format")
+        }
+        guard let converter = AVAudioConverter(from: format, to: target) else {
+            throw EngineError.conversionFailed("can't create chunk converter")
+        }
+        let output = try AVAudioFile(
+            forWriting: url,
+            settings: target.settings,
+            commonFormat: .pcmFormatInt16,
+            interleaved: true
+        )
+        var remaining = frameCount
+        while remaining > 0 {
+            let capacity = AVAudioFrameCount(min(remaining, 4096))
+            guard let inputBuffer = AVAudioPCMBuffer(
+                pcmFormat: format,
+                frameCapacity: capacity
+            ) else {
+                throw EngineError.conversionFailed("can't allocate chunk buffer")
+            }
+            try input.read(into: inputBuffer, frameCount: capacity)
+            guard inputBuffer.frameLength > 0 else { break }
+            guard let outputBuffer = AVAudioPCMBuffer(
+                pcmFormat: target,
+                frameCapacity: inputBuffer.frameLength
+            ) else {
+                throw EngineError.conversionFailed("can't allocate converted chunk")
+            }
+            let state = InputState()
+            var conversionError: NSError?
+            converter.convert(to: outputBuffer, error: &conversionError) { _, status in
+                guard !state.supplied else {
+                    status.pointee = .noDataNow
+                    return nil
+                }
+                state.supplied = true
+                status.pointee = .haveData
+                return inputBuffer
+            }
+            if let conversionError {
+                throw EngineError.conversionFailed(conversionError.localizedDescription)
+            }
+            try output.write(from: outputBuffer)
+            remaining -= AVAudioFramePosition(inputBuffer.frameLength)
+        }
     }
 
     private static func makeWAV(from audio: URL) throws -> URL {
