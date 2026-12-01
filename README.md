@@ -1,141 +1,37 @@
+<p align="center"><img src="docs/icon.png" width="96" alt="quill"></p>
+
 # quill
 
-A minimal, fully local macOS meeting recorder + transcriber. One menu-bar
-click records your mic and all system audio as two separate tracks; when you
-stop, quill transcribes both on-device and writes a speaker-tagged transcript.
-Nothing ever leaves the machine.
+A fully local meeting recorder and transcriber. Quill records your mic and the call's audio as separate tracks, transcribes them on-device, and writes a timestamped `me` / `them` transcript. Nothing leaves the machine.
 
-Named for the feather. Sibling of [parrot](https://github.com/digimata/parrot), same skeleton: single
-Swift binary, menu-bar tray, no app bundle.
-
-## Install
+## 1. Install
 
 ```sh
-cd quill
-swift build -c release
-sudo cp .build/release/quill /usr/local/bin/quill
-quill install --launch-at-login   # optional — runs in the background on login
+./scripts/build-macos
+sudo ./scripts/install-macos
+quill install --launch-at-login   # optional
 ```
 
-**Requires:** macOS 15+ (Core Audio process taps for system audio — no
-virtual device, no kernel extension). Apple Silicon recommended for
-transcription speed.
+Requires macOS 15+. Apple Silicon is recommended for transcription speed.
 
-## How to use
+## 2. Usage
 
-1. **Run it** (`quill` in a terminal, or the LaunchAgent).
-2. **Click the feather in the menu bar → Start recording.** First use prompts
-   for microphone and System Audio Recording permissions. While recording, the
-   icon turns red with a running elapsed counter, and macOS shows the purple
-   recording indicator.
-3. **Click → Stop recording** when the meeting ends. Transcription starts
-   automatically (the menu shows progress); a notification fires when the
-   transcript is ready.
+1. Click the feather in the menu bar and choose **Start recording**. First use asks for microphone and system audio permissions.
+2. Choose **Stop recording** when the meeting ends. Transcription starts automatically.
+3. The transcript lands in `~/Recordings/<yyyy.MM.dd-HHmm>/transcript.md`, next to the audio.
 
-Each session lands in `~/Recordings/<yyyy.MM.dd-HHmm>/`:
+See the [macOS documentation](macos/README.md) for configuration, the CLI, and troubleshooting.
 
-| File | Contents |
-|---|---|
-| `mic.caf` | your side (default input device, AAC) |
-| `system.caf` | everything the Mac played — the other side of the call (AAC) |
-| `meta.json` | start/end timestamps, duration, per-track start offsets |
-| `transcript.json` | canonical transcript — engine provenance + timed, speaker-tagged segments |
-| `transcript.md` | the same transcript rendered for reading |
-| `transcribe.log` | transcription progress/errors for this session |
+## 3. Platforms
 
-Two tracks on purpose: speech models do better on clean single-source audio,
-and mic-vs-system is free two-party diarization — `me` vs `them` with no
-speaker-identification model. CAF on purpose: unlike m4a, it needs no
-finalization pass — if the process dies mid-meeting, everything already
-written is still readable.
+| Platform | Status | Documentation |
+|---|---|---|
+| macOS 15+ | Working | [macOS](macos/README.md) |
+| Windows 11 | Capture probe planned | [Windows](windows/README.md) |
+| Linux | Capture probe proposed | [Linux](linux/README.md) |
 
-## Transcription
+Each platform is a native, independent implementation. They share the session layout, transcript format, and test fixtures, not source code. See [docs/architecture.md](docs/architecture.md).
 
-Built in, on-device, automatic. The default engine is **Parakeet TDT 0.6B v2**
-(English) via [FluidAudio](https://github.com/FluidInference/FluidAudio)'s
-Core ML port — roughly 20 seconds per hour of audio on Apple Silicon. Models
-(~600 MB) download once on first transcription; `quill doctor` tells you
-whether they're already cached so you're never downloading after an important
-meeting.
+## 4. License
 
-Quill can also reuse models already installed by **Handy.app**. Set the
-transcription engine to `handy`; Quill converts each CAF track to a temporary
-16 kHz mono WAV and invokes Handy's headless `--transcribe-file` path. The
-audio stays local, and Handy's existing Hugging Face model cache is reused.
-Handy must be installed at `/Applications/Handy.app` (or in `/usr/local/bin`
-or `/opt/homebrew/bin`), and its selected model must already be downloaded.
-
-Each track is transcribed separately, shifted by its start offset so both
-share one clock, and merged by timestamp. Jobs run in a serial queue — you can
-start a new recording while the last one transcribes. Unfinished jobs resume
-on next launch (the filesystem is the queue: a session with `meta.json` but no
-`transcript.json` is pending). Failures append to the session's
-`transcribe.log` and never block later jobs.
-
-The engine sits behind a small protocol; Handy's file mode does not expose word
-timestamps, so Handy transcripts are currently written as one timed segment per
-five-minute chunk.
-
-## Config
-
-Optional, at `~/.config/quill/config.json`:
-
-```json
-{
-  "recordings_dir": "~/Recordings",
-  "transcription": {
-    "enabled": true,
-    "engine": "handy",
-    "handy_model": "handy-computer/parakeet-unified-en-0.6b-gguf/parakeet-unified-en-0.6b-Q8_0.gguf"
-  },
-  "on_stop": "my-hook"
-}
-```
-
-- `recordings_dir` — where sessions land. Resolution order: `--out` flag >
-  config > `~/Recordings`.
-- `transcription.enabled` — set `false` to just record.
-- `mic_voice_processing` — Apple's echo cancellation on the mic (default off).
-  Set `true` when recording meetings through the speakers, so playback doesn't
-  bleed into the mic track and get transcribed twice as "me". The trade: while
-  the voice unit is live, macOS ducks other playback slightly (`.min` ducking
-  is configured, but it can't be zeroed). On headphones there's no echo to
-  cancel, so raw capture is the better default.
-- `on_stop` — shell command spawned with the session directory as its
-  argument, **after the transcript is written** (or right after recording if
-  transcription is disabled). Wire it to whatever comes next: summarization,
-  filing, indexing.
-- `transcription.engine` — `parakeet` uses FluidAudio; `handy` reuses Handy.app's local model/runtime.
-- `transcription.handy_model` — optional Handy model id from `handy --list-models`.
-
-## CLI
-
-```sh
-quill                        # run the menu-bar daemon (^C to quit)
-quill run --out <dir>        # custom recordings root (default ~/Recordings)
-quill doctor                 # check permissions, recordings folder, models
-quill install --launch-at-login
-quill install --uninstall
-```
-
-## Stack
-
-- **Swift** — single SPM executable target
-- **Core Audio process tap** (`AudioHardwareCreateProcessTap`, macOS 14.2+) —
-  system audio capture via a private aggregate device
-- **AVAudioEngine** — mic capture
-- **AVAudioFile** — streaming AAC encode into CAF
-- **FluidAudio / Parakeet** — on-device Core ML transcription
-- **NSStatusItem** — the whole UI
-
-## Gotchas
-
-- A global tap records *everything* the Mac plays — notification dings,
-  music, all of it. Don't play Spotify during meetings (or ask for a
-  per-process picker if it bothers you).
-- If recordings come out silent, check System Settings → Privacy & Security →
-  Screen & System Audio Recording.
-- Parakeet v2 is English-only. Other languages will come with the Whisper
-  engine.
-- The binary embeds its Info.plist (`__TEXT,__info_plist`) so TCC can
-  attribute permissions to quill itself when running as a LaunchAgent.
+[MIT](LICENSE). Sibling of [parrot](https://github.com/humanitas-labs/parrot).
